@@ -1,0 +1,212 @@
+{
+  "name": "MRV Outreach Quality Pipeline",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "trigger",
+      "name": "Start Pipeline",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "command": "cd /Users/travisdayton/code/claud && python mrv_steps.py segment --limit=100"
+      },
+      "id": "segment",
+      "name": "1. Segment Leads",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse segment output and fan out to per-segment items\nconst result = JSON.parse($input.first().json.stdout);\nconst segments = result.segments;\nconst items = [];\nfor (const [name, info] of Object.entries(segments)) {\n  if (info.count > 0) {\n    items.push({ json: { segment: name, count: info.count, file: info.file } });\n  }\n}\nreturn items;"
+      },
+      "id": "fan-out",
+      "name": "Fan Out Segments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "command": "=cd /Users/travisdayton/code/claud && python mrv_steps.py validate {{ $json.segment }} {{ $json.file }}"
+      },
+      "id": "validate",
+      "name": "2. Validate",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [750, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse validation result, pass through if any ready\nconst result = JSON.parse($input.first().json.stdout);\nif (result.ready > 0) {\n  return [{ json: { segment: result.segment, ready: result.ready, blocked: result.blocked, file: result.file } }];\n}\n// No leads passed — return with flag\nreturn [{ json: { segment: result.segment, ready: 0, blocked: result.blocked, skip: true } }];"
+      },
+      "id": "parse-validate",
+      "name": "Parse Validation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "gate",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "gate",
+      "name": "Quality Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "command": "=cd /Users/travisdayton/code/claud && python mrv_steps.py generate {{ $json.segment }} {{ $json.file }}"
+      },
+      "id": "generate",
+      "name": "3. Generate Copy",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1500, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const result = JSON.parse($input.first().json.stdout);\nreturn [{ json: { segment: result.segment, count: result.count, variants: result.variants, file: result.file } }];"
+      },
+      "id": "parse-generate",
+      "name": "Parse Generate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1750, 200]
+    },
+    {
+      "parameters": {
+        "command": "=cd /Users/travisdayton/code/claud && python mrv_steps.py qa {{ $json.segment }} {{ $json.file }}"
+      },
+      "id": "qa",
+      "name": "4. QA Check",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [2000, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const result = JSON.parse($input.first().json.stdout);\nreturn [{ json: { segment: result.segment, passed: result.passed, failed: result.failed, issues: result.issues, file: result.file } }];"
+      },
+      "id": "parse-qa",
+      "name": "Parse QA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2250, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Collect all QA-passed segment files into a single map for batch save\nconst items = $input.all();\nconst fileMap = {};\nlet totalPassed = 0;\nfor (const item of items) {\n  if (item.json.passed > 0 && item.json.file) {\n    fileMap[item.json.segment] = item.json.file;\n    totalPassed += item.json.passed;\n  }\n}\n// Write file map to disk for save-batch step\nconst fs = require('fs');\nconst mapPath = '/Users/travisdayton/code/claud/outreach_steps/batch_file_map.json';\nfs.writeFileSync(mapPath, JSON.stringify(fileMap));\nreturn [{ json: { total_passed: totalPassed, segments: Object.keys(fileMap).length, map_file: mapPath } }];"
+      },
+      "id": "collect",
+      "name": "Collect Segments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2500, 200]
+    },
+    {
+      "parameters": {
+        "command": "=cd /Users/travisdayton/code/claud && python mrv_steps.py save-batch {{ $json.map_file }}"
+      },
+      "id": "save-batch",
+      "name": "5. Save Batch for Review",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [2750, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const result = JSON.parse($input.first().json.stdout);\nconst samples = (result.samples || []).map(s => `To: ${s.to}\\nSubject: ${s.subject}\\n${s.body}`).join('\\n---\\n');\nreturn [{ json: { batch_id: result.batch_id, total_leads: result.total_leads, segments: result.segments, csv_path: result.csv_path, sample_emails: samples } }];"
+      },
+      "id": "parse-batch",
+      "name": "Batch Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3000, 200]
+    },
+    {
+      "parameters": {
+        "content": "=## Batch {{ $json.batch_id }} Ready\n\n**{{ $json.total_leads }} leads** ready to send.\n\nCSV: `{{ $json.csv_path }}`\n\nReview, then trigger Send workflow."
+      },
+      "id": "sticky-review",
+      "name": "Review Gate",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [3250, 100]
+    },
+    {
+      "parameters": {
+        "content": "=### Blocked\nSegment had 0 valid leads — needs enrichment"
+      },
+      "id": "sticky-blocked",
+      "name": "Blocked",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1500, 450]
+    }
+  ],
+  "connections": {
+    "Start Pipeline": {
+      "main": [[{ "node": "1. Segment Leads", "type": "main", "index": 0 }]]
+    },
+    "1. Segment Leads": {
+      "main": [[{ "node": "Fan Out Segments", "type": "main", "index": 0 }]]
+    },
+    "Fan Out Segments": {
+      "main": [[{ "node": "2. Validate", "type": "main", "index": 0 }]]
+    },
+    "2. Validate": {
+      "main": [[{ "node": "Parse Validation", "type": "main", "index": 0 }]]
+    },
+    "Parse Validation": {
+      "main": [[{ "node": "Quality Gate", "type": "main", "index": 0 }]]
+    },
+    "Quality Gate": {
+      "main": [
+        [{ "node": "3. Generate Copy", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "3. Generate Copy": {
+      "main": [[{ "node": "Parse Generate", "type": "main", "index": 0 }]]
+    },
+    "Parse Generate": {
+      "main": [[{ "node": "4. QA Check", "type": "main", "index": 0 }]]
+    },
+    "4. QA Check": {
+      "main": [[{ "node": "Parse QA", "type": "main", "index": 0 }]]
+    },
+    "Parse QA": {
+      "main": [[{ "node": "Collect Segments", "type": "main", "index": 0 }]]
+    },
+    "Collect Segments": {
+      "main": [[{ "node": "5. Save Batch for Review", "type": "main", "index": 0 }]]
+    },
+    "5. Save Batch for Review": {
+      "main": [[{ "node": "Batch Summary", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    { "name": "MRV" },
+    { "name": "Outreach" }
+  ]
+}

@@ -1,0 +1,33 @@
+[{
+  "id": "1004",
+  "name": "Cookstove MRV — Data Pipeline",
+  "nodes": [
+    {"parameters": {}, "id": "start", "name": "Start", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 400]},
+
+    {"parameters": {
+      "operation": "find",
+      "collection": "global_projects",
+      "query": "{\"project_type\":{\"$in\":[\"Energy Efficiency - Domestic\",\"EE households\"]},\"status\":{\"$nin\":[\"Validation Terminated\",\"Withdrawn\",\"Inactive\",\"Rejected by Administrator\"]},\"has_personal_email\":true,\"email_verification_status\":{\"$nin\":[\"Invalid\"]}}",
+      "options": {"sort": "{\"lead_score\":-1}", "limit": 0}
+    }, "id": "mongo-source", "name": "1. MongoDB: Personal Email Leads", "type": "n8n-nodes-base.mongoDb", "typeVersion": 1.1, "position": [280, 400], "credentials": {"mongoDb": {"id": "mongo-atlas", "name": "MongoDB Atlas"}}},
+
+    {"parameters": {"jsCode": "const items = $input.all();\nreturn [{ json: { lead_count: items.length, message: `${items.length} cookstove leads with personal emails loaded from MongoDB` } }];"}, "id": "aggregate", "name": "Aggregate Results", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [560, 400]},
+
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/cookstove/validate?limit=50", "options": {"timeout": 180000}}, "id": "validate", "name": "2. Validate Emails", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [840, 400]},
+
+    {"parameters": {"jsCode": "const r = $input.first().json;\nreturn [{ json: { valid: r.valid, invalid: r.invalid, unknown: r.unknown, remaining: r.remaining } }];"}, "id": "parse-validate", "name": "Validation Results", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1120, 400]},
+
+    {"parameters": {"url": "http://host.docker.internal:3200/cookstove/report", "options": {"timeout": 30000}}, "id": "report", "name": "3. Pipeline Report", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1400, 400]},
+
+    {"parameters": {"jsCode": "const r = $input.first().json;\nconst f = r.funnel;\nreturn [{ json: { total_projects: f.total_projects, has_email: f.has_email, has_full_contact: f.has_full_contact, email_verified: f.email_verified, ready_to_send: r.ready_to_send } }];"}, "id": "parse-report", "name": "Final Funnel", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1680, 400]}
+  ],
+  "connections": {
+    "Start": {"main": [[{"node": "1. MongoDB: Personal Email Leads", "type": "main", "index": 0}]]},
+    "1. MongoDB: Personal Email Leads": {"main": [[{"node": "Aggregate Results", "type": "main", "index": 0}]]},
+    "Aggregate Results": {"main": [[{"node": "2. Validate Emails", "type": "main", "index": 0}]]},
+    "2. Validate Emails": {"main": [[{"node": "Validation Results", "type": "main", "index": 0}]]},
+    "Validation Results": {"main": [[{"node": "3. Pipeline Report", "type": "main", "index": 0}]]},
+    "3. Pipeline Report": {"main": [[{"node": "Final Funnel", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1"}
+}]

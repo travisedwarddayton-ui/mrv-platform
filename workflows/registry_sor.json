@@ -1,0 +1,48 @@
+[{
+  "id": "1005",
+  "name": "Registry SOR — Sync All Sources",
+  "nodes": [
+    {"parameters": {}, "id": "start", "name": "Start", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [0, 400]},
+
+    {"parameters": {"url": "http://host.docker.internal:3200/scrape/freshness", "options": {"timeout": 90000}}, "id": "freshness", "name": "Check Freshness", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [280, 400]},
+
+    {"parameters": {"jsCode": "const f = $input.first().json;\nconst toSync = [];\nfor (const [reg, info] of Object.entries(f)) {\n  if (info.needs_sync) {\n    toSync.push({ json: { registry: reg, ...info } });\n  }\n}\nif (toSync.length === 0) {\n  toSync.push({ json: { registry: 'none', needs_sync: false, message: 'All registries up to date' } });\n}\nreturn toSync;"}, "id": "filter", "name": "Filter Stale", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [560, 400]},
+
+    {"parameters": {"conditions": {"options": {"caseSensitive": true, "leftValue": "", "typeValidation": "strict"}, "conditions": [{"id": "c1", "leftValue": "={{ $json.needs_sync }}", "rightValue": false, "operator": {"type": "boolean", "operation": "notEqual"}}], "combinator": "and"}}, "id": "gate", "name": "Any Stale?", "type": "n8n-nodes-base.if", "typeVersion": 2, "position": [840, 400]},
+
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/scrape/verra", "options": {"timeout": 120000}}, "id": "verra", "name": "Verra API", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1150, 150]},
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/scrape/goldstandard", "options": {"timeout": 180000}}, "id": "gs", "name": "Gold Standard API", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1150, 350]},
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/scrape/berkeley", "options": {"timeout": 300000}}, "id": "berkeley", "name": "Berkeley VROD", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1150, 550]},
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/scrape/acr", "options": {"timeout": 120000}}, "id": "acr", "name": "ACR (Playwright)", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1500, 100]},
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/scrape/car", "options": {"timeout": 120000}}, "id": "car", "name": "CAR (Playwright)", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1500, 300]},
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/scrape/cdm", "options": {"timeout": 300000}}, "id": "cdm", "name": "UNFCCC CDM (Stealth)", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1500, 500]},
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/scrape/planvivo", "options": {"timeout": 60000}}, "id": "planvivo", "name": "Plan Vivo", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1500, 700]},
+
+    {"parameters": {"jsCode": "const items = $input.all();\nconst summary = items.map(i => {\n  const d = i.json;\n  return { source: d.source || '?', parsed: d.parsed || 0, matched: d.matched || 0, upserted: d.upserted || 0, error: d.error || null };\n});\nconst total_parsed = summary.reduce((a,b) => a + (b.parsed||0), 0);\nconst total_new = summary.reduce((a,b) => a + (b.upserted||0), 0);\nreturn [{ json: { total_parsed, total_new, registries: summary } }];"}, "id": "collect", "name": "Collect Results", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1850, 400]},
+
+    {"parameters": {"method": "POST", "url": "http://host.docker.internal:3200/scrape/merge", "options": {"timeout": 60000}}, "id": "merge", "name": "Merge to MongoDB", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [2100, 400]},
+
+    {"parameters": {"url": "http://host.docker.internal:3200/scrape/report", "options": {"timeout": 30000}}, "id": "report", "name": "SOR Report", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [2350, 400]},
+
+    {"parameters": {"jsCode": "return [{ json: { status: 'up_to_date', message: 'All registries are current — no sync needed' } }];"}, "id": "skip", "name": "All Current", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1150, 650]}
+  ],
+  "connections": {
+    "Start": {"main": [[{"node": "Check Freshness", "type": "main", "index": 0}]]},
+    "Check Freshness": {"main": [[{"node": "Filter Stale", "type": "main", "index": 0}]]},
+    "Filter Stale": {"main": [[{"node": "Any Stale?", "type": "main", "index": 0}]]},
+    "Any Stale?": {"main": [
+      [{"node": "Verra API", "type": "main", "index": 0}, {"node": "Gold Standard API", "type": "main", "index": 0}, {"node": "Berkeley VROD", "type": "main", "index": 0}],
+      [{"node": "All Current", "type": "main", "index": 0}]
+    ]},
+    "Verra API": {"main": [[{"node": "ACR (Playwright)", "type": "main", "index": 0}, {"node": "CAR (Playwright)", "type": "main", "index": 0}]]},
+    "Gold Standard API": {"main": [[{"node": "UNFCCC CDM (Stealth)", "type": "main", "index": 0}]]},
+    "Berkeley VROD": {"main": [[{"node": "Plan Vivo", "type": "main", "index": 0}]]},
+    "ACR (Playwright)": {"main": [[{"node": "Collect Results", "type": "main", "index": 0}]]},
+    "CAR (Playwright)": {"main": [[{"node": "Collect Results", "type": "main", "index": 0}]]},
+    "UNFCCC CDM (Stealth)": {"main": [[{"node": "Collect Results", "type": "main", "index": 0}]]},
+    "Plan Vivo": {"main": [[{"node": "Collect Results", "type": "main", "index": 0}]]},
+    "Collect Results": {"main": [[{"node": "Merge to MongoDB", "type": "main", "index": 0}]]},
+    "Merge to MongoDB": {"main": [[{"node": "SOR Report", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1"}
+}]
